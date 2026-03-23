@@ -33,6 +33,7 @@ class BleProvisionClient(
     private val connectionStateFlow =
         MutableStateFlow<BleConnectionState>(BleConnectionState.Disconnected)
     private val statusFlow = MutableStateFlow<ProvisionStatus?>(null)
+    private val debugFlow = MutableStateFlow(BleDebugSnapshot())
     private var gatt: BluetoothGatt? = null
     private var credentialsCharacteristic: BluetoothGattCharacteristic? = null
     private var statusCharacteristic: BluetoothGattCharacteristic? = null
@@ -43,25 +44,32 @@ class BleProvisionClient(
 
     val connectionState: StateFlow<BleConnectionState> = connectionStateFlow
     val provisionStatus: StateFlow<ProvisionStatus?> = statusFlow
+    val debugState: StateFlow<BleDebugSnapshot> = debugFlow
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                fail("BLE connection failed: $status")
-                gatt.close()
-                return
-            }
+            pushDebug("connection-state", "status=$status newState=$newState")
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    fail("BLE connection failed: $status")
+                    gatt.close()
+                    return
+                }
                 connectTimeoutJob?.cancel()
                 connectionStateFlow.value = BleConnectionState.Connected(
                     name = gatt.device.name ?: "glzn-device",
                     address = gatt.device.address ?: "Unknown MAC"
                 )
+                pushDebug("connected", "Connected to ${gatt.device.address ?: "Unknown MAC"}; discovering services")
                 gatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connectTimeoutJob?.cancel()
                 provisionTimeoutJob?.cancel()
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    pushDebug("disconnect-error", "Disconnected with status=$status")
+                }
                 connectionStateFlow.value = BleConnectionState.Disconnected
+                pushDebug("disconnected", "Disconnected from device")
                 credentialsCharacteristic = null
                 statusCharacteristic = null
                 this@BleProvisionClient.gatt?.close()
@@ -74,6 +82,7 @@ class BleProvisionClient(
                 fail("Service discovery failed")
                 return
             }
+            pushDebug("services-discovered", "Services discovered; looking up provisioning UUIDs")
             val service = gatt.getService(provisioningServiceUuid)
             credentialsCharacteristic = service?.getCharacteristic(wifiCredentialsCharacteristicUuid)
             statusCharacteristic = service?.getCharacteristic(provisionStatusCharacteristicUuid)
@@ -81,6 +90,10 @@ class BleProvisionClient(
                 fail("Provisioning service incomplete on device")
                 return
             }
+            pushDebug(
+                "characteristics-ready",
+                "Found service and characteristics: write=${credentialsCharacteristic?.uuid}, status=${statusCharacteristic?.uuid}"
+            )
             enableStatusNotification(gatt)
         }
 
@@ -90,6 +103,7 @@ class BleProvisionClient(
             status: Int
         ) {
             if (descriptor.uuid == cccdUuid && status == BluetoothGatt.GATT_SUCCESS) {
+                pushDebug("notifications-enabled", "Status notifications enabled")
                 onReady?.invoke()
                 onReady = null
             } else if (status != BluetoothGatt.GATT_SUCCESS) {
@@ -103,6 +117,7 @@ class BleProvisionClient(
             value: ByteArray
         ) {
             if (characteristic.uuid == provisionStatusCharacteristicUuid) {
+                pushDebug("status-notify", "Received status notification (${value.size} bytes)")
                 handleStatusPayload(value)
             }
         }
@@ -152,8 +167,10 @@ class BleProvisionClient(
             status: Int
         ) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
+                pushDebug("write-fallback", "Default write failed with status=$status; retrying without response")
                 writeWithoutResponse()
             } else {
+                pushDebug("write-success", "Credentials write acknowledged by device")
                 scheduleProvisionTimeout()
             }
         }
@@ -166,6 +183,7 @@ class BleProvisionClient(
         }
         disconnect()
         connectionStateFlow.value = BleConnectionState.Connecting
+        pushDebug("connecting", "Connecting to ${device.name} (${device.address})")
         this.onReady = onReady
         gatt = device.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
         connectTimeoutJob = scope.launch {
@@ -182,6 +200,10 @@ class BleProvisionClient(
             ?: return Result.failure(IllegalStateException("Credentials characteristic unavailable"))
         currentRequestId = request.requestId
         val payload = request.toPayload()
+        pushDebug(
+            "writing",
+            "Writing ${payload.size} bytes to ${characteristic.uuid} with request_id=${request.requestId}"
+        )
         characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         val accepted = gatt?.writeCharacteristicCompat(characteristic, payload) == true
         return if (accepted) {
@@ -207,6 +229,7 @@ class BleProvisionClient(
 
     fun refreshStatus() {
         val characteristic = statusCharacteristic ?: return
+        pushDebug("refresh-status", "Reading status from ${characteristic.uuid}")
         gatt?.readCharacteristicCompat(characteristic)
     }
 
@@ -225,6 +248,7 @@ class BleProvisionClient(
             return
         }
         val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        pushDebug("enabling-notifications", "Writing CCCD for ${characteristic.uuid}")
         val success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             gatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
         } else {
@@ -240,6 +264,7 @@ class BleProvisionClient(
 
     private fun handleStatusPayload(value: ByteArray) {
         val raw = value.toString(Charsets.UTF_8)
+        pushDebug("status-payload", raw)
         val status = ProvisionStatus.parse(raw).getOrElse {
             statusFlow.value = ProvisionStatus(
                 state = "failed",
@@ -268,6 +293,7 @@ class BleProvisionClient(
                     reason = "App-side timeout waiting for device response",
                     raw = ""
                 )
+                pushDebug("timeout", "No terminal status returned after credentials write")
             }
         }
     }
@@ -276,6 +302,7 @@ class BleProvisionClient(
         val characteristic = credentialsCharacteristic ?: return
         val payload = requestPayload(characteristic) ?: return
         characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        pushDebug("writing-no-response", "Retrying write to ${characteristic.uuid} without response")
         val success = gatt?.writeCharacteristicCompat(characteristic, payload) == true
         if (!success) {
             fail("Credential write failed")
@@ -292,7 +319,18 @@ class BleProvisionClient(
     }
 
     private fun fail(message: String) {
+        pushDebug("error", message)
         connectionStateFlow.value = BleConnectionState.Error(message)
+    }
+
+    private fun pushDebug(stage: String, message: String) {
+        val entry = "${stage.uppercase()}: $message"
+        val current = debugFlow.value
+        debugFlow.value = current.copy(
+            stage = stage,
+            lastMessage = message,
+            logLines = (listOf(entry) + current.logLines).take(12)
+        )
     }
 
     private fun hasConnectPermission(): Boolean {

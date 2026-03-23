@@ -4,13 +4,11 @@ import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -35,7 +33,7 @@ class BleScanner(
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val bluetoothDevice = result.device ?: return
             val deviceName = bluetoothDevice.name ?: result.scanRecord?.deviceName ?: "Unknown"
-            if (!deviceName.startsWith("glzn-") && deviceName == "Unknown") {
+            if (!deviceName.startsWith("glzn", ignoreCase = true)) {
                 return
             }
             val item = ScannedDevice(
@@ -74,18 +72,13 @@ class BleScanner(
         val adapter = bluetoothManager.adapter ?: return false
         if (!adapter.isEnabled || !hasPermissions()) return false
 
-        val filters = listOf(
-            ScanFilter.Builder()
-                .setServiceUuid(ParcelUuid(provisioningServiceUuid))
-                .build()
-        )
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
 
         devicesFlow.value = emptyList()
         scanner = adapter.bluetoothLeScanner
-        scanner?.startScan(filters, settings, callback)
+        scanner?.startScan(null, settings, callback)
         stopJob?.cancel()
         stopJob = scope.launch {
             delay(timeoutMillis)

@@ -56,3 +56,9 @@ data class ProvisionStatus(
         }
     }
 }
+
+data class BleDebugSnapshot(
+    val stage: String = "idle",
+    val lastMessage: String = "Waiting for BLE activity",
+    val logLines: List<String> = emptyList()
+)

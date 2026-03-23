@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./gradlew assembleDebug)",
+      "Bash(./gradlew.bat assembleDebug)",
+      "Bash(where java:*)",
+      "Read(//c/Program Files/Android/Android Studio/jbr/**)",
+      "Read(//c/Program Files/Android/Android Studio/jre/**)",
+      "Bash(ls -d /c/Users/*/AppData/Local/Android/Sdk/jdk*)",
+      "Bash(export JAVA_HOME=\"D:/software/android_studio/jbr\")"
+    ]
+  }
+}

@@ -18,48 +18,56 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.NetworkWifi
-import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SignalWifi0Bar
+import androidx.compose.material.icons.rounded.SignalWifi4Bar
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.myapplication.ProvisionUiState
 import com.example.myapplication.ProvisionViewModel
+import com.example.myapplication.WifiNetwork
 import com.example.myapplication.ble.BleConnectionState
 import com.example.myapplication.ble.ScannedDevice
 import com.example.myapplication.ui.theme.HarborBlue
@@ -79,14 +87,31 @@ fun ProvisionApp(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    var lastPermissionPrompt by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(permissionDenied) {
         if (permissionDenied) {
             snackbarHostState.showSnackbar("Bluetooth permissions were denied.")
         }
     }
+    LaunchedEffect(Unit) {
+        viewModel.refreshWifiNetworks()
+        viewModel.startScan()
+    }
     LaunchedEffect(uiState.status?.state) {
         viewModel.onStatusConsumed(uiState.status)
+    }
+    LaunchedEffect(uiState.permissionMessage) {
+        val message = uiState.permissionMessage
+        if (message != null &&
+            message.contains("permissions", ignoreCase = true) &&
+            message != lastPermissionPrompt
+        ) {
+            lastPermissionPrompt = message
+            onRequestPermissions()
+        } else if (message == null) {
+            lastPermissionPrompt = null
+        }
     }
 
     ProvisionScreen(
@@ -94,7 +119,6 @@ fun ProvisionApp(
         snackbarHostState = snackbarHostState,
         onRequestPermissions = onRequestPermissions,
         onScanClick = { viewModel.startScan() },
-        onStopScanClick = { viewModel.stopScan() },
         onDeviceClick = { viewModel.selectDevice(it) },
         onSsidChange = viewModel::updateSsid,
         onPasswordChange = viewModel::updatePassword,
@@ -110,7 +134,6 @@ private fun ProvisionScreen(
     snackbarHostState: SnackbarHostState,
     onRequestPermissions: () -> Unit,
     onScanClick: () -> Unit,
-    onStopScanClick: () -> Unit,
     onDeviceClick: (ScannedDevice) -> Unit,
     onSsidChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
@@ -135,6 +158,12 @@ private fun ProvisionScreen(
             snackbarHostState.showSnackbar(it)
         }
     }
+    val pageScrollState = rememberScrollState()
+    LaunchedEffect(uiState.isScanning) {
+        if (uiState.isScanning) {
+            pageScrollState.animateScrollTo(0)
+        }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -154,15 +183,14 @@ private fun ProvisionScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(pageScrollState)
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                HeroCard(uiState = uiState, statusTone = statusTone, onRequestPermissions = onRequestPermissions)
                 DevicePanel(
                     uiState = uiState,
+                    onRequestPermissions = onRequestPermissions,
                     onScanClick = onScanClick,
-                    onStopScanClick = onStopScanClick,
                     onDeviceClick = onDeviceClick
                 )
                 CredentialsPanel(
@@ -178,164 +206,90 @@ private fun ProvisionScreen(
 }
 
 @Composable
-private fun HeroCard(
+private fun DevicePanel(
     uiState: ProvisionUiState,
-    statusTone: Color,
-    onRequestPermissions: () -> Unit
+    onRequestPermissions: () -> Unit,
+    onScanClick: () -> Unit,
+    onDeviceClick: (ScannedDevice) -> Unit
 ) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = HarborNight),
-        shape = RoundedCornerShape(28.dp)
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.linearGradient(listOf(HarborNight, HarborBlue, HarborMint)))
                 .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "GLZN BLE Provision",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "给设备写入 Wi‑Fi，实时看连接状态和 IP。",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                }
-                Surface(
-                    modifier = Modifier.size(56.dp),
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.12f)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Router, null, tint = HarborSun)
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                AssistChip(onClick = {}, label = { Text("Service 8d7f2000") })
-                AssistChip(
-                    onClick = {},
-                    label = { Text(connectionSummary(uiState.connectionState)) }
+                Text(
+                    "发现设备",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
                 )
-            }
-            Surface(color = Color.White.copy(alpha = 0.1f), shape = RoundedCornerShape(22.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Button(
+                    onClick = onScanClick,
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "状态总览",
-                            color = Color.White.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        Text(
-                            text = uiState.status?.state ?: "idle",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(statusTone)
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = uiState.status?.ip ?: "waiting-ip",
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("扫描")
                 }
             }
-            OutlinedButton(
-                onClick = onRequestPermissions,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
-            ) {
-                Text("检查蓝牙权限", color = Color.White)
-            }
-        }
-    }
-}
 
-@Composable
-private fun DevicePanel(
-    uiState: ProvisionUiState,
-    onScanClick: () -> Unit,
-    onStopScanClick: () -> Unit,
-    onDeviceClick: (ScannedDevice) -> Unit
-) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("1. 发现设备", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        "只显示广播了配网 Service 的 BLE 设备。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = HarborSlate
-                    )
+            Text(
+                text = when (val state = uiState.connectionState) {
+                    is BleConnectionState.Connected -> "✓ 已连接 ${state.name}"
+                    is BleConnectionState.Connecting -> "连接中..."
+                    is BleConnectionState.Error -> "连接失败"
+                    BleConnectionState.Disconnected -> "自动扫描附近的蓝牙设备"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = when (uiState.connectionState) {
+                    is BleConnectionState.Connected -> HarborSuccess
+                    is BleConnectionState.Error -> HarborCoral
+                    else -> HarborSlate
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onScanClick) {
-                        Icon(Icons.Rounded.BluetoothSearching, null)
-                        Spacer(Modifier.size(8.dp))
-                        Text("开始扫描")
-                    }
-                    OutlinedButton(onClick = onStopScanClick) {
-                        Text("停止")
-                    }
-                }
-            }
+            )
+
             if (uiState.isScanning) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = HarborBlue
+                    )
                     Spacer(Modifier.size(8.dp))
-                    Text("正在搜索 glzn-* 设备…")
+                    Text("搜索中...", style = MaterialTheme.typography.bodySmall, color = HarborSlate)
                 }
             }
+
             if (uiState.devices.isEmpty()) {
-                EmptyHint("还没发现设备。确认板子已上电、已广播并靠近手机。")
+                EmptyHint("未发现设备\n请确认设备已开启并检查蓝牙权限")
             } else {
                 LazyColumn(
-                    modifier = Modifier.height(220.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.height(200.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(uiState.devices, key = { it.address }) { device ->
                         val selected = uiState.selectedDevice?.address == device.address
+                        val connected = selected && uiState.connectionState is BleConnectionState.Connected
+
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable { onDeviceClick(device) },
-                            color = if (selected) HarborBlue.copy(alpha = 0.08f) else HarborCloud.copy(alpha = 0.35f),
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (selected) HarborBlue else HarborCloud
-                            )
+                            color = if (selected) HarborBlue.copy(alpha = 0.1f) else Color(0xFFF8FAFC),
+                            border = if (selected) BorderStroke(2.dp, HarborBlue) else null
                         ) {
                             Row(
                                 modifier = Modifier
@@ -345,10 +299,43 @@ private fun DevicePanel(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(device.name, style = MaterialTheme.typography.titleMedium)
-                                    Text(device.address, color = HarborSlate)
+                                    Text(
+                                        device.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        device.address,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = HarborSlate
+                                    )
+
                                 }
-                                Text("RSSI ${device.rssi}", color = HarborMint, fontWeight = FontWeight.SemiBold)
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        "RSSI ${device.rssi}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = HarborMint,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (connected) {
+                                        Surface(
+                                            color = HarborSuccess,
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                        Text(
+                                            "已连接",
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -358,6 +345,7 @@ private fun DevicePanel(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CredentialsPanel(
     uiState: ProvisionUiState,
@@ -365,55 +353,126 @@ private fun CredentialsPanel(
     onPasswordChange: (String) -> Unit,
     onSubmit: () -> Unit
 ) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    var expanded by remember { mutableStateOf(false) }
+    val ssidSuggestions = remember(uiState.availableWifiNetworks, uiState.lastSuccessfulSsid) {
+        buildList {
+            // 先添加上次成功的SSID
+            if (!uiState.lastSuccessfulSsid.isNullOrBlank() &&
+                uiState.availableWifiNetworks.none { it.ssid == uiState.lastSuccessfulSsid }) {
+                add(WifiNetwork(ssid = uiState.lastSuccessfulSsid, level = 4))
+            }
+            // 再添加扫描到的WiFi网络
+            addAll(uiState.availableWifiNetworks)
+        }
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("2. 输入 Wi‑Fi", style = MaterialTheme.typography.titleLarge)
-            if (!uiState.lastSuccessfulSsid.isNullOrBlank()) {
-                Text(
-                    "上次成功的 SSID：${uiState.lastSuccessfulSsid}",
-                    color = HarborSlate,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-            OutlinedTextField(
-                value = uiState.ssid,
-                onValueChange = onSsidChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Wi‑Fi 名称") },
-                leadingIcon = { Icon(Icons.Rounded.NetworkWifi, null) },
-                singleLine = true
+            Text(
+                "Wi-Fi 配置",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
             )
+
+            ExposedDropdownMenuBox(
+                expanded = expanded,
+                onExpandedChange = { expanded = !expanded }
+            ) {
+                OutlinedTextField(
+                    value = uiState.ssid,
+                    onValueChange = {},
+                    readOnly = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .menuAnchor(type = androidx.compose.material3.MenuAnchorType.PrimaryEditable, enabled = true),
+                    label = { Text("选择 Wi-Fi") },
+                    leadingIcon = { Icon(Icons.Rounded.NetworkWifi, null, tint = HarborBlue) },
+                    trailingIcon = {
+                        if (ssidSuggestions.isNotEmpty()) {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    singleLine = true,
+                    colors = TextFieldDefaults.colors()
+                )
+                ExposedDropdownMenu(
+                    expanded = expanded && ssidSuggestions.isNotEmpty(),
+                    onDismissRequest = { expanded = false }
+                ) {
+                    ssidSuggestions.forEach { network ->
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = wifiSignalIcon(network.level),
+                                    contentDescription = null,
+                                    tint = if (network.isCurrent) HarborSuccess else HarborBlue
+                                )
+                            },
+                            text = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(network.ssid)
+                                    if (network.isCurrent) {
+                                        Text(
+                                            "当前",
+                                            color = HarborSuccess,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                onSsidChange(network.ssid)
+                                expanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = uiState.password,
                 onValueChange = onPasswordChange,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Wi‑Fi 密码") },
-                visualTransformation = PasswordVisualTransformation(),
+                label = { Text("密码") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                shape = RoundedCornerShape(12.dp),
                 singleLine = true
             )
+
             Button(
                 onClick = onSubmit,
                 enabled = !uiState.isProvisioning,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = RoundedCornerShape(12.dp)
             ) {
                 if (uiState.isProvisioning) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp,
                         color = Color.White
                     )
-                    Spacer(Modifier.size(10.dp))
-                    Text("配网中…")
+                    Spacer(Modifier.size(12.dp))
+                    Text("配网中...", style = MaterialTheme.typography.titleMedium)
                 } else {
-                    Icon(Icons.Rounded.Sync, null)
-                    Spacer(Modifier.size(10.dp))
-                    Text("发送到设备")
+                    Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.size(12.dp))
+                    Text("开始配网", style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
@@ -425,34 +484,82 @@ private fun ResultPanel(
     uiState: ProvisionUiState,
     statusTone: Color
 ) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.CheckCircle, null, tint = statusTone)
-                Spacer(Modifier.size(10.dp))
-                Text("3. 配网结果", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "连接状态",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+
+            if (uiState.status != null) {
+                Surface(
+                    color = when (uiState.status.state) {
+                        "connected" -> HarborSuccess.copy(alpha = 0.1f)
+                        "failed" -> HarborCoral.copy(alpha = 0.1f)
+                        else -> HarborBlue.copy(alpha = 0.1f)
+                    },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        KeyValue("状态", uiState.status.state.uppercase())
+                        if (!uiState.status.ssid.isNullOrBlank()) {
+                            KeyValue("网络", uiState.status.ssid)
+                        }
+                        if (!uiState.status.ip.isNullOrBlank()) {
+                            KeyValue("IP 地址", uiState.status.ip)
+                        }
+                        if (!uiState.status.reason.isNullOrBlank()) {
+                            KeyValue("失败原因", uiState.status.reason)
+                        }
+                    }
+                }
+            } else {
+                EmptyHint("等待配网结果...")
             }
-            KeyValue("设备", uiState.selectedDevice?.name ?: "-")
-            KeyValue("BLE 连接", connectionLabel(uiState.connectionState))
-            KeyValue("状态", uiState.status?.state ?: "idle")
-            KeyValue("SSID", uiState.status?.ssid ?: uiState.ssid.ifBlank { "-" })
-            KeyValue("IP", uiState.status?.ip ?: "-")
-            KeyValue("失败原因", uiState.status?.reason ?: "-")
-            if (!uiState.status?.raw.isNullOrBlank()) {
-                HorizontalDivider()
-                Text("原始 JSON", style = MaterialTheme.typography.titleMedium)
-                Surface(color = HarborNight.copy(alpha = 0.96f), shape = RoundedCornerShape(18.dp)) {
-                    Text(
-                        text = uiState.status?.raw ?: "",
-                        modifier = Modifier.padding(14.dp),
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+
+            if (uiState.bleDebug.logLines.isNotEmpty()) {
+                Text(
+                    "调试日志",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Surface(
+                    color = Color(0xFFF8FAFC),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    SelectionContainer {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(140.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            uiState.bleDebug.logLines.takeLast(20).forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = HarborSlate,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -466,8 +573,16 @@ private fun KeyValue(label: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = HarborSlate)
-        Text(value, fontWeight = FontWeight.SemiBold)
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = HarborSlate
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -475,13 +590,15 @@ private fun KeyValue(label: String, value: String) {
 private fun EmptyHint(text: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = HarborCloud.copy(alpha = 0.28f),
-        shape = RoundedCornerShape(18.dp)
+        color = Color(0xFFF8FAFC),
+        shape = RoundedCornerShape(12.dp)
     ) {
         Text(
             text = text,
             modifier = Modifier.padding(16.dp),
-            color = HarborSlate
+            style = MaterialTheme.typography.bodyMedium,
+            color = HarborSlate,
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -497,9 +614,17 @@ private fun connectionLabel(state: BleConnectionState): String {
 
 private fun connectionSummary(state: BleConnectionState): String {
     return when (state) {
-        is BleConnectionState.Connected -> "BLE Connected"
-        is BleConnectionState.Connecting -> "Connecting"
-        is BleConnectionState.Error -> "Connection Error"
-        BleConnectionState.Disconnected -> "Disconnected"
+        is BleConnectionState.Connected -> "已连接"
+        is BleConnectionState.Connecting -> "连接中"
+        is BleConnectionState.Error -> "连接失败"
+        BleConnectionState.Disconnected -> "未连接"
     }
+}
+
+private fun wifiSignalIcon(level: Int) = when (level.coerceIn(0, 4)) {
+    4 -> Icons.Rounded.SignalWifi4Bar
+    3 -> Icons.Rounded.SignalWifi4Bar
+    2 -> Icons.Rounded.NetworkWifi
+    1 -> Icons.Rounded.NetworkWifi
+    else -> Icons.Rounded.SignalWifi0Bar
 }
